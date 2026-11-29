@@ -50,7 +50,7 @@ type EventCollectConfig struct {
 	Topics [][]common.Hash
 	// SegmentSize 并发分段大小（每段块数），<=0 时使用 DefaultSegmentSize(9990)
 	SegmentSize int
-	// StepLength 段内每批查询块数，<=0 时使用 DefaultStepLength(999)
+	// StepLength 段内每批查询块数，<=0 时使用 DefaultStepLength(499)
 	StepLength int
 	// MaxWorkers 最大并发 worker 数，<=0 时使用 defaultWorkers
 	MaxWorkers int
@@ -101,17 +101,26 @@ func NewEventCollectService(db *gorm.DB, clients map[string]*utils.Web3Client, c
 // runConcurrentCollect 按配置 Direction 选择正向或反向并发拉取事件，返回去重后的
 // 事件与每个主键的出现次数。Direction 为 "forward" 时走 ForwardConcurrent，否则
 // 走 BackwardConcurrent（默认）。
-func (s *EventCollectService) runConcurrentCollect(client *utils.Web3Client, startBlock, endBlock uint64, filter ethereum.FilterQuery, collector getevent.ConcurrentCollector) (map[string]types.Log, map[string]int, error) {
+func (s *EventCollectService) runConcurrentCollect(client *utils.Web3Client, startBlock, endBlock uint64, filter ethereum.FilterQuery, collector getevent.ConcurrentCollector) (map[string]types.Log, map[string]int, interface{}, error) {
 	cc := getevent.ConcurrentConfig{
 		SegmentSize: s.cfg.SegmentSize,
 		StepLength:  s.cfg.StepLength,
 		MaxWorkers:  s.cfg.MaxWorkers,
 		AuxFilter:   s.cfg.AuxFilter,
 	}
+	var events map[string]types.Log
+	var counts map[string]int
+	var err error
 	if s.cfg.Direction == "forward" {
-		return getevent.ForwardConcurrent(context.Background(), client.EthClient, int64(startBlock), int64(endBlock), filter, collector, cc)
+		events, counts, err = getevent.ForwardConcurrent(context.Background(), client.EthClient, int64(startBlock), int64(endBlock), filter, collector, cc)
+	} else {
+		events, counts, err = getevent.BackwardConcurrent(context.Background(), client.EthClient, int64(startBlock), int64(endBlock), filter, collector, cc)
 	}
-	return getevent.BackwardConcurrent(context.Background(), client.EthClient, int64(startBlock), int64(endBlock), filter, collector, cc)
+	var side interface{}
+	if srp, ok := collector.(getevent.SideResultProvider); ok {
+		side = srp.SideResult()
+	}
+	return events, counts, side, err
 }
 
 func (s *EventCollectService) getClientByChainId(chainId int) *utils.Web3Client {
@@ -293,11 +302,11 @@ func (s *EventCollectService) ProcessTask(message map[string]interface{}) {
 			s.db.Save(record)
 			return
 		}
-		if _, _, err := s.runConcurrentCollect(client, startBlock, endBlock, filter, mc); err != nil {
+		if _, _, _, err := s.runConcurrentCollect(client, startBlock, endBlock, filter, mc); err != nil {
 			log.Printf("部分区块段处理失败: %v", err)
 		}
 		for _, r := range mc.Results() {
-			inserted, err := getevent.PostProcess(s.db, r.Events, r.Counts, chainId, r.Model)
+			inserted, err := getevent.PostProcess(s.db, r.Events, r.Counts, nil, chainId, r.Model)
 			if err != nil {
 				log.Printf("事件入库失败: %v", err)
 			}
@@ -315,12 +324,12 @@ func (s *EventCollectService) ProcessTask(message map[string]interface{}) {
 			s.db.Save(record)
 			return
 		}
-		events, counts, err := s.runConcurrentCollect(client, startBlock, endBlock, filter, collector)
+		events, counts, side, err := s.runConcurrentCollect(client, startBlock, endBlock, filter, collector)
 		if err != nil {
 			log.Printf("部分区块段处理失败: %v", err)
 		}
 		eventsLogged = len(events)
-		inserted, err := getevent.PostProcess(s.db, events, counts, chainId, cfg.EventModel)
+		inserted, err := getevent.PostProcess(s.db, events, counts, side, chainId, cfg.EventModel)
 		if err != nil {
 			log.Printf("事件入库失败: %v", err)
 		}

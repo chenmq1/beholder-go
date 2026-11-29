@@ -22,6 +22,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "syncGet",
 		CallbackKey: "sync",
 		EventModel:  &modelcommon.SyncEvent{},
+		Direction:   "forward",
 		Topics:      [][]ethcommon.Hash{{ethcommon.HexToHash(SyncEventTopic)}},
 	})
 }

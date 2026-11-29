@@ -1,8 +1,14 @@
 package common
 
 import (
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/jinzhu/gorm"
 )
 
 // SolidarySyncEvent 收集「孤立 Sync」事件：Sync 后面紧挨着的不是同地址的 Swap/Mint/Burn。
@@ -17,13 +23,20 @@ import (
 // 是否同块、logIndex 恰好 +1、同 emitter 且是 Swap/Mint/Burn 之一——
 // 是则排除（return false），否则保留（return true）。
 //
-// 字段：chainId、address（Sync 的发出地址即 pair 地址）、txHash、repeatCount。
-// 去重键 = (chain_id, address)，同一 pair 只保留首见，repeat_count 累加。
+// 字段：chainId、address（Sync 的发出地址即 pair 地址）、blockNumber、txHash、repeatCount，
+// 以及 reserve0/reserve1/reserve_block_number（来自该 pair 最新一笔「任意 Sync」，含普通）。
+// 去重键 = (chain_id, address)，同一 pair 保留 blockNumber 最新的一条，repeat_count 累加。
+// 入库用两套独立版本列门控：tx_hash 用 block_number 门控，reserve 用 reserve_block_number 门控，
+// 保证 tx 与 reserve 各自只进不退（见 PostProcess）。
 type SolidarySyncEvent struct {
-	ChainID     int16  `gorm:"primary_key;column:chain_id" json:"chainId"`
-	Address     string `gorm:"primary_key;column:address;type:varchar(66)" json:"address"`
-	TxHash      string `gorm:"column:tx_hash;type:varchar(66)" json:"txHash"`
-	RepeatCount int    `gorm:"column:repeat_count;type:int" json:"repeatCount"`
+	ChainID            int16    `gorm:"primary_key;column:chain_id" json:"chainId"`
+	Address            string   `gorm:"primary_key;column:address;type:varchar(66)" json:"address"`
+	BlockNumber        uint64   `gorm:"column:block_number" json:"blockNumber"`
+	TxHash             string   `gorm:"column:tx_hash;type:varchar(66)" json:"txHash"`
+	RepeatCount        int      `gorm:"column:repeat_count;type:int" json:"repeatCount"`
+	Reserve0           *big.Int `gorm:"column:reserve0;type:varchar(78)" json:"-"`
+	Reserve1           *big.Int `gorm:"column:reserve1;type:varchar(78)" json:"-"`
+	ReserveBlockNumber uint64   `gorm:"column:reserve_block_number" json:"-"`
 }
 
 // TableName 设置表名
@@ -74,12 +87,157 @@ func (SolidarySyncEvent) ShouldCorrelateInSeg(l *types.Log, mainIdx int, main, a
 	return true
 }
 
+// ShouldReplaceInSeg 同一区块段内去重键冲突时，保留 blockNumber 最新的事件；
+// 同一区块内保留 logIndex 靠后的。
+// 本服务为 forward 拉取：段内低块批先喂入，默认首见保留会得到段内最旧，
+// 故必须显式用更新者替换。
+func (SolidarySyncEvent) ShouldReplaceInSeg(existing *types.Log, incoming *types.Log) bool {
+	if incoming.BlockNumber != existing.BlockNumber {
+		return incoming.BlockNumber > existing.BlockNumber
+	}
+	return incoming.Index > existing.Index
+}
+
+// ShouldReplaceInMerge 跨区块段合并去重键冲突时，同样保留 blockNumber 最新的事件。
+// segments 按块升序合并，默认首见保留会得到最旧段，故必须显式用更新者替换。
+func (SolidarySyncEvent) ShouldReplaceInMerge(existing *types.Log, incoming *types.Log) bool {
+	if incoming.BlockNumber != existing.BlockNumber {
+		return incoming.BlockNumber > existing.BlockNumber
+	}
+	return incoming.Index > existing.Index
+}
+
+// ---- 旁路聚合（SegmentAggregator）：收集「任意 Sync」的最新 reserve ----
+
+// solidaryReserveEntry 记录某个 pair 最新一笔任意 Sync（普通或孤立）的 reserve。
+type solidaryReserveEntry struct {
+	Reserve0 *big.Int
+	Reserve1 *big.Int
+	Block    uint64
+	LogIdx   uint
+}
+
+// solidaryReserveState 按 pair 地址（小写）聚合段内/全局最新 reserve。
+type solidaryReserveState map[string]*solidaryReserveEntry
+
+// NewSegmentState 每个区块段独立状态，段内单 goroutine 使用，无需加锁。
+func (SolidarySyncEvent) NewSegmentState() interface{} {
+	return solidaryReserveState{}
+}
+
+// Aggregate 段内每条原始日志都调用（在 ShouldIgnoreLog/ShouldCorrelateInSeg 过滤之前）：
+// 仅对 Sync 事件解码 reserve，按 (区块号, logIndex) 保留该 pair 最新一笔。
+// 这样被过滤掉的普通 Sync 也能贡献 reserve。
+func (SolidarySyncEvent) Aggregate(state interface{}, l *types.Log, _ int, _, _ []types.Log) {
+	if len(l.Topics) == 0 || l.Topics[0] != ethcommon.HexToHash(solidarySyncSig) {
+		return
+	}
+	r0, r1, ok := decodeReserves(l.Data)
+	if !ok {
+		return
+	}
+	st := state.(solidaryReserveState)
+	addr := strings.ToLower(l.Address.Hex())
+	if cur, ok := st[addr]; ok {
+		if l.BlockNumber < cur.Block || (l.BlockNumber == cur.Block && l.Index <= cur.LogIdx) {
+			return
+		}
+	}
+	st[addr] = &solidaryReserveEntry{Reserve0: r0, Reserve1: r1, Block: l.BlockNumber, LogIdx: l.Index}
+}
+
+// MergeSegmentState 顺序合并段状态进全局：每个 pair 取 (区块号, logIndex) 较新者。
+func (SolidarySyncEvent) MergeSegmentState(global, segment interface{}) {
+	g := global.(solidaryReserveState)
+	for addr, e := range segment.(solidaryReserveState) {
+		if cur, ok := g[addr]; ok {
+			if e.Block < cur.Block || (e.Block == cur.Block && e.LogIdx <= cur.LogIdx) {
+				continue
+			}
+		}
+		g[addr] = e
+	}
+}
+
+// decodeReserves 从 Sync data 解码 (uint112 reserve0, uint112 reserve1)：
+// ABI 编码为两个左填充的 32 字节大端字。
+func decodeReserves(data []byte) (*big.Int, *big.Int, bool) {
+	if len(data) < 64 {
+		return nil, nil, false
+	}
+	return new(big.Int).SetBytes(data[0:32]), new(big.Int).SetBytes(data[32:64]), true
+}
+
+// ---- 自定义入库（CustomPostProcessor）：tx 与 reserve 双版本列门控 ----
+
+const solidarySyncInsertSQL = "INSERT INTO `solidary_sync_event` " +
+	"(chain_id, address, block_number, tx_hash, repeat_count, reserve0, reserve1, reserve_block_number) " +
+	"VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+	"ON DUPLICATE KEY UPDATE " +
+	"tx_hash = IF(VALUES(block_number) >= block_number, VALUES(tx_hash), tx_hash), " +
+	"reserve0 = IF(VALUES(reserve_block_number) >= reserve_block_number, VALUES(reserve0), reserve0), " +
+	"reserve1 = IF(VALUES(reserve_block_number) >= reserve_block_number, VALUES(reserve1), reserve1), " +
+	"block_number = GREATEST(block_number, VALUES(block_number)), " +
+	"reserve_block_number = GREATEST(reserve_block_number, VALUES(reserve_block_number)), " +
+	"repeat_count = repeat_count + VALUES(repeat_count)"
+
+// PostProcess 自定义入库，覆盖通用 insertSQL 路径。孤立 Sync 的 tx 字段与任意 Sync 的
+// 最新 reserve 合并写入：tx 侧用 block_number 门控，reserve 侧用 reserve_block_number 门控，
+// 两套独立只进不退。side 为 SegmentAggregator 合并后的全局 reserve 状态。
+// 表语义不变：仅为 events 中已存在的孤立 pair 行写 reserve，不为仅出现普通 Sync 的 pair 新建行。
+func (SolidarySyncEvent) PostProcess(db *gorm.DB, events map[string]types.Log, counts map[string]int, side interface{}, chainId int) (int, error) {
+	if len(events) == 0 {
+		return 0, nil
+	}
+	sideMap, _ := side.(solidaryReserveState)
+	inserted := 0
+	var errs []error
+	for key, l := range events {
+		rc := 1
+		if counts != nil {
+			if c, ok := counts[key]; ok && c > 0 {
+				rc = c
+			}
+		}
+		addr := strings.ToLower(l.Address.Hex())
+		var r0, r1 string
+		var rbn uint64
+		if e, ok := sideMap[addr]; ok {
+			r0, r1, rbn = e.Reserve0.String(), e.Reserve1.String(), e.Block
+		} else {
+			r0, r1 = "0", "0"
+		}
+		result := db.Exec(solidarySyncInsertSQL,
+			chainId, addr, l.BlockNumber, strings.ToLower(l.TxHash.Hex()), rc, r0, r1, rbn,
+		)
+		if result.Error != nil {
+			errs = append(errs, fmt.Errorf("tx %s 入库失败: %w", l.TxHash.Hex(), result.Error))
+			continue
+		}
+		if result.RowsAffected == 1 {
+			inserted++
+		}
+	}
+	return inserted, errors.Join(errs...)
+}
+
 // 建表语句：
 //
 // CREATE TABLE IF NOT EXISTS solidary_sync_event (
 //   chain_id SMALLINT NOT NULL,
 //   address VARCHAR(66) NOT NULL,
+//   block_number BIGINT UNSIGNED NOT NULL DEFAULT 0,
 //   tx_hash VARCHAR(66) NOT NULL,
 //   repeat_count INT NOT NULL DEFAULT 0,
+//   reserve0 VARCHAR(78) NULL,
+//   reserve1 VARCHAR(78) NULL,
+//   reserve_block_number BIGINT UNSIGNED NOT NULL DEFAULT 0,
 //   PRIMARY KEY (chain_id, address)
 // ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+//
+// 已有表的迁移语句（block_number 已加）：
+//
+// ALTER TABLE solidary_sync_event
+//   ADD COLUMN reserve0 VARCHAR(78) NULL,
+//   ADD COLUMN reserve1 VARCHAR(78) NULL,
+//   ADD COLUMN reserve_block_number BIGINT UNSIGNED NOT NULL DEFAULT 0;

@@ -21,6 +21,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "swapV3Get",
 		CallbackKey: "swapV3",
 		EventModel:  &modelcommon.SwapV3Event{},
+		Direction:   "forward",
 		Topics:      [][]ethcommon.Hash{{ethcommon.HexToHash(SwapV3EventTopic)}},
 	})
 }

@@ -2,20 +2,21 @@ package controller
 
 import (
 	"fmt"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
 
-	instantcommon "github.com/beholder-daemon/internal/service/instant-common"
 	"github.com/beholder-daemon/internal/model"
-	modelcommon "github.com/beholder-daemon/internal/model/common"
 	"github.com/beholder-daemon/internal/model/burnpair"
+	modelcommon "github.com/beholder-daemon/internal/model/common"
 	"github.com/beholder-daemon/internal/model/uniswapcallback"
 	modelwl "github.com/beholder-daemon/internal/model/watchlist"
 	"github.com/beholder-daemon/internal/service"
 	"github.com/beholder-daemon/internal/service/getcode"
-	"github.com/beholder-daemon/internal/utils"
+	instantcommon "github.com/beholder-daemon/internal/service/instant-common"
 	"github.com/beholder-daemon/internal/service/watchlist"
+	"github.com/beholder-daemon/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/gorm"
 )
@@ -181,12 +182,12 @@ func (c *BeholderController) getApprovals(ctx *gin.Context) {
 	}
 
 	ctx.JSON(http.StatusOK, gin.H{
-		"chainId":       chainId,
-		"tokenAddress":  tokenAddress,
-		"count":         len(results),
-		"scannedStart":  scannedStart,
-		"scannedEnd":    scannedEnd,
-		"content":       results,
+		"chainId":      chainId,
+		"tokenAddress": tokenAddress,
+		"count":        len(results),
+		"scannedStart": scannedStart,
+		"scannedEnd":   scannedEnd,
+		"content":      results,
 	})
 }
 
@@ -426,15 +427,15 @@ func (c *BeholderController) getPairsPaged(ctx *gin.Context) {
 	}
 
 	response := gin.H{
-		"content":           pairs,
-		"totalElements":     total,
-		"totalPages":        (total + int64(size) - 1) / int64(size),
-		"number":            page,
-		"size":              size,
-		"first":             page == 0,
-		"last":              (page+1)*size >= int(total),
-		"numberOfElements":  len(pairs),
-		"empty":             len(pairs) == 0,
+		"content":          pairs,
+		"totalElements":    total,
+		"totalPages":       (total + int64(size) - 1) / int64(size),
+		"number":           page,
+		"size":             size,
+		"first":            page == 0,
+		"last":             (page+1)*size >= int(total),
+		"numberOfElements": len(pairs),
+		"empty":            len(pairs) == 0,
 	}
 
 	ctx.JSON(http.StatusOK, response)
@@ -471,15 +472,15 @@ func (c *BeholderController) getSendersPaged(ctx *gin.Context) {
 	}
 
 	response := gin.H{
-		"content":           senders,
-		"totalElements":     total,
-		"totalPages":        (total + int64(size) - 1) / int64(size),
-		"number":            page,
-		"size":              size,
-		"first":             page == 0,
-		"last":              (page+1)*size >= int(total),
-		"numberOfElements":  len(senders),
-		"empty":             len(senders) == 0,
+		"content":          senders,
+		"totalElements":    total,
+		"totalPages":       (total + int64(size) - 1) / int64(size),
+		"number":           page,
+		"size":             size,
+		"first":            page == 0,
+		"last":             (page+1)*size >= int(total),
+		"numberOfElements": len(senders),
+		"empty":            len(senders) == 0,
 	}
 
 	ctx.JSON(http.StatusOK, response)
@@ -539,15 +540,15 @@ func (c *BeholderController) getSendersTasksPaged(ctx *gin.Context) {
 
 	// 构建响应
 	response := gin.H{
-		"content":         tasks,
-		"totalElements":   total,
-		"totalPages":      (total + int64(size) - 1) / int64(size),
-		"number":          page,
-		"size":            size,
-		"first":           page == 0,
-		"last":            (page+1)*size >= int(total),
+		"content":          tasks,
+		"totalElements":    total,
+		"totalPages":       (total + int64(size) - 1) / int64(size),
+		"number":           page,
+		"size":             size,
+		"first":            page == 0,
+		"last":             (page+1)*size >= int(total),
 		"numberOfElements": len(tasks),
-		"empty":           len(tasks) == 0,
+		"empty":            len(tasks) == 0,
 	}
 
 	ctx.JSON(http.StatusOK, response)
@@ -560,18 +561,18 @@ func (c *BeholderController) getSendersTasksPaged(ctx *gin.Context) {
 // LEFT JOIN token_alias 两次带出 alias 与 decimals，用于前端计算 reserve / 10^decimals。
 // Reserve0 对应 token0 的储备，Reserve1 对应 token1 的储备。
 type pairSyncBurnRow struct {
-	ChainID      int    `json:"chainId"      gorm:"column:chain_id"`
-	Factory      string `json:"factory"      gorm:"column:factory"`
-	Token0       string `json:"token0"       gorm:"column:token0"`
-	Token1       string `json:"token1"       gorm:"column:token1"`
-	CreatedBlock uint64 `json:"createdBlock" gorm:"column:createdBlock"`
-	PairAddress  string `json:"pairAddress"  gorm:"column:address"`
-	SyncBlock    uint64 `json:"syncBlock"    gorm:"column:syncBlock"`
-	SyncCount    int    `json:"syncCount"    gorm:"column:syncCount"`
-	SyncHash     string `json:"syncHash"     gorm:"column:syncHash"`
-	BurnHash     string `json:"burnHash"     gorm:"column:burnHash"`
-	BurnCount    int    `json:"burnCount"    gorm:"column:burnCount"`
-	Status       *int   `json:"status"       gorm:"column:status"`
+	ChainID      int     `json:"chainId"      gorm:"column:chain_id"`
+	Factory      string  `json:"factory"      gorm:"column:factory"`
+	Token0       string  `json:"token0"       gorm:"column:token0"`
+	Token1       string  `json:"token1"       gorm:"column:token1"`
+	CreatedBlock uint64  `json:"createdBlock" gorm:"column:createdBlock"`
+	PairAddress  string  `json:"pairAddress"  gorm:"column:address"`
+	SyncBlock    uint64  `json:"syncBlock"    gorm:"column:syncBlock"`
+	SyncCount    int     `json:"syncCount"    gorm:"column:syncCount"`
+	SyncHash     string  `json:"syncHash"     gorm:"column:syncHash"`
+	BurnHash     string  `json:"burnHash"     gorm:"column:burnHash"`
+	BurnCount    int     `json:"burnCount"    gorm:"column:burnCount"`
+	Status       *int    `json:"status"       gorm:"column:status"`
 	Input        *string `json:"input"       gorm:"column:input"`
 	// token0/token1 在 token_alias 表中命中时的别名与精度（LEFT JOIN，未命中为 null）
 	Token0Alias   *string `json:"token0Alias"   gorm:"column:token0_alias"`
@@ -884,9 +885,9 @@ func (c *BeholderController) getSolidaryBurnCrossPaged(ctx *gin.Context) {
 
 	// 排序白名单（防注入）；别名映射到原始列
 	validSort := map[string]string{
-		"syncRepeatCount":  "s.repeat_count DESC",
-		"burnRepeatCount":  "o.repeat_count DESC",
-		"address":          "s.address ASC",
+		"syncRepeatCount": "s.repeat_count DESC",
+		"burnRepeatCount": "o.repeat_count DESC",
+		"address":         "s.address ASC",
 	}
 	orderClause, ok := validSort[sortBy]
 	if !ok {
@@ -915,14 +916,14 @@ func (c *BeholderController) getSolidaryBurnCrossPaged(ctx *gin.Context) {
 		LIMIT ? OFFSET ?`
 
 	type crossRow struct {
-		ChainID          int     `gorm:"column:chain_id" json:"chainId"`
-		Address          string  `gorm:"column:address" json:"address"`
-		SyncTxHash       string  `gorm:"column:sync_tx_hash" json:"syncTxHash"`
-		SyncRepeatCount  int     `gorm:"column:sync_repeat_count" json:"syncRepeatCount"`
-		BurnTxHash       string  `gorm:"column:burn_tx_hash" json:"burnTxHash"`
-		BurnRepeatCount  int     `gorm:"column:burn_repeat_count" json:"burnRepeatCount"`
-		Status           *int    `gorm:"column:status" json:"status"`
-		Input            *string `gorm:"column:input" json:"input"`
+		ChainID         int     `gorm:"column:chain_id" json:"chainId"`
+		Address         string  `gorm:"column:address" json:"address"`
+		SyncTxHash      string  `gorm:"column:sync_tx_hash" json:"syncTxHash"`
+		SyncRepeatCount int     `gorm:"column:sync_repeat_count" json:"syncRepeatCount"`
+		BurnTxHash      string  `gorm:"column:burn_tx_hash" json:"burnTxHash"`
+		BurnRepeatCount int     `gorm:"column:burn_repeat_count" json:"burnRepeatCount"`
+		Status          *int    `gorm:"column:status" json:"status"`
+		Input           *string `gorm:"column:input" json:"input"`
 	}
 
 	var rows []crossRow
@@ -952,17 +953,35 @@ func (c *BeholderController) getSolidaryBurnCrossPaged(ctx *gin.Context) {
 	})
 }
 
+// formatReserveForDisplay 把 *big.Int 的十进制字符串（uint112 reserve）除以 1e18，
+// 保留 4 位小数返回展示串。空值/解析失败返回空串。用 big.Float 256 位精度避免
+// uint112（最多 34 位十进制）在 float64 下丢精度而影响第 4 位小数。
+func formatReserveForDisplay(raw *string) string {
+	if raw == nil || *raw == "" {
+		return ""
+	}
+	v, ok := new(big.Int).SetString(*raw, 10)
+	if !ok {
+		return ""
+	}
+	f := new(big.Float).SetPrec(256).SetInt(v)
+	div := new(big.Float).SetPrec(256).SetInt(big.NewInt(1000000000000000000))
+	f.Quo(f, div)
+	return f.Text('f', 4)
+}
+
 // getSolidaryPairCreatedPaged solidary_sync_event × pair_created_event 交集查询（分页）
-// GET /api/solidary-pair-created/paged?chainId=2&page=0&size=100&sortBy=syncRepeatCount
+// GET /api/solidary-pair-created/paged?chainId=2&page=0&size=100&sortBy=syncBlock
 // Join: solidary_sync_event s INNER JOIN pair_created_event p
 //   ON s.chain_id = p.chain_id AND s.address = p.pair_address
-// 返回两边字段：chainId/address/syncTxHash/syncRepeatCount/token0/token1/createdBlock
+// 返回两边字段：chainId/address/syncTxHash/syncBlock/syncRepeatCount/token0/token1/createdBlock
 // LEFT JOIN input i（键：chain_id + address=pair 地址）带出 status/input，可能为 NULL
+// LEFT JOIN token_alias 两次：token0/token1 命中别名表时带出 alias（前端展示用 badge 替代完整地址）
 func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 	chainId, _ := strconv.Atoi(ctx.DefaultQuery("chainId", "2"))
 	page, _ := strconv.Atoi(ctx.DefaultQuery("page", "0"))
 	size, _ := strconv.Atoi(ctx.DefaultQuery("size", "100"))
-	sortBy := ctx.DefaultQuery("sortBy", "syncRepeatCount")
+	sortBy := ctx.DefaultQuery("sortBy", "syncBlock")
 
 	if size <= 0 || size > 1000 {
 		size = 100
@@ -973,13 +992,14 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 
 	// 排序白名单（防注入）；别名映射到原始列
 	validSort := map[string]string{
+		"syncBlock":       "s.block_number DESC",
 		"syncRepeatCount": "s.repeat_count DESC",
 		"address":         "s.address ASC",
 		"createdBlock":    "p.block_number DESC",
 	}
 	orderClause, ok := validSort[sortBy]
 	if !ok {
-		orderClause = "s.repeat_count DESC"
+		orderClause = "s.block_number DESC"
 	}
 
 	// 内连接查询（原始 SQL，避免 GORM 在跨表无模型时拼接复杂）
@@ -988,17 +1008,26 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 			s.chain_id     AS chain_id,
 			s.address      AS address,
 			s.tx_hash      AS sync_tx_hash,
+			s.block_number AS sync_block_number,
 			s.repeat_count AS sync_repeat_count,
+			s.reserve0     AS reserve0,
+			s.reserve1     AS reserve1,
 			p.token0       AS token0,
 			p.token1       AS token1,
 			p.block_number AS created_block,
 			i.status       AS status,
-			i.input        AS input
+			i.input        AS input,
+			ta0.alias      AS token0_alias,
+			ta1.alias      AS token1_alias
 		FROM solidary_sync_event s
 		INNER JOIN pair_created_event p
 		  ON p.chain_id = s.chain_id AND p.pair_address = s.address
 		LEFT JOIN input i
 		  ON i.chain_id = s.chain_id AND i.address = s.address
+		LEFT JOIN token_alias ta0
+		  ON ta0.chain_id = s.chain_id AND ta0.address = p.token0
+		LEFT JOIN token_alias ta1
+		  ON ta1.chain_id = s.chain_id AND ta1.address = p.token1
 		WHERE s.chain_id = ?
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
@@ -1007,18 +1036,30 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		ChainID         int     `gorm:"column:chain_id" json:"chainId"`
 		Address         string  `gorm:"column:address" json:"address"`
 		SyncTxHash      string  `gorm:"column:sync_tx_hash" json:"syncTxHash"`
+		SyncBlock       uint64  `gorm:"column:sync_block_number" json:"syncBlock"`
 		SyncRepeatCount int     `gorm:"column:sync_repeat_count" json:"syncRepeatCount"`
+		Reserve0        *string `gorm:"column:reserve0" json:"reserve0"`
+		Reserve1        *string `gorm:"column:reserve1" json:"reserve1"`
+		Reserve0Display string  `gorm:"-" json:"reserve0Display"`
+		Reserve1Display string  `gorm:"-" json:"reserve1Display"`
 		Token0          string  `gorm:"column:token0" json:"token0"`
 		Token1          string  `gorm:"column:token1" json:"token1"`
 		CreatedBlock    uint64  `gorm:"column:created_block" json:"createdBlock"`
 		Status          *int    `gorm:"column:status" json:"status"`
 		Input           *string `gorm:"column:input" json:"input"`
+		// token0/token1 在 token_alias 表中命中时的别名（LEFT JOIN，未命中为 null）
+		Token0Alias *string `gorm:"column:token0_alias" json:"token0Alias"`
+		Token1Alias *string `gorm:"column:token1_alias" json:"token1Alias"`
 	}
 
 	var rows []crossRow
 	if err := c.db.Raw(selectSQL, chainId, size, page*size).Scan(&rows).Error; err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	for i := range rows {
+		rows[i].Reserve0Display = formatReserveForDisplay(rows[i].Reserve0)
+		rows[i].Reserve1Display = formatReserveForDisplay(rows[i].Reserve1)
 	}
 
 	// 统计总数

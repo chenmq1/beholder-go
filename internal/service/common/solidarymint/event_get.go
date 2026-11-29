@@ -35,8 +35,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "solidaryMintGet",
 		CallbackKey: "solidaryMint",
 		EventModel:  &modelcommon.SolidaryMintEvent{},
-		Direction:   "forward", // 正向拉取，享受与 solidarySync 相同的超限端点自适应处理
-		StepLength:  499,       // 段内步长：每批查 499 块，避免首批发起即撞 10000 上限
+		Direction:   "forward", // 正向拉取，享受与 solidarySync 相同的超限端点自适应处理；StepLength 走默认 499
 		Topics: [][]ethcommon.Hash{
 			{ethcommon.HexToHash(transferEventTopic)},
 			{zeroAddrTopic}, // from = 0x0 → mint 形态

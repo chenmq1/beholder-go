@@ -9,7 +9,7 @@ import (
 // SyncEvent Uniswap V2 Sync(uint112 reserve0, uint112 reserve1) 事件实体。
 // 每笔交易都会改变交易对 reserve，同一合约会产生大量事件，因此：
 //   - 去重键 = 发出事件的合约地址（模型主键）
-//   - 段内去重走默认：DedupBackward 反向遍历 + 首见保留 = 保留段内 blockNumber 最新
+//   - 段内去重：ShouldReplaceInSeg 保留 blockNumber 最新（forward/backward 均正确）
 //   - 合并时保留 blockNumber 最新的那条（ShouldReplaceInMerge）
 //   - 入库时若新事件 block_number 比库中大，覆盖库中 reserve（条件更新）
 //   - repeat_count 记录同一合约 Sync 事件的出现次数（含首次），冲突时累加
@@ -44,9 +44,19 @@ func (SyncEvent) DataFormat() string {
 	return "(uint112,uint112)"
 }
 
-// ShouldReplaceInMerge 跨区块段合并去重键冲突时，保留 blockNumber 最新的事件；
-// 同一区块内保留序号靠后的。段内不实现 ShouldReplaceInSeg（默认首见保留，
-// 配合默认的 DedupBackward 反向遍历，段内首见即最新）
+// ShouldReplaceInSeg 同一区块段内去重键冲突时，保留 blockNumber 最新的事件；
+// 同一区块内保留 logIndex 靠后的。
+// 本服务为 forward 拉取：段内低块批先喂入，默认首见保留会得到段内最旧，
+// 故必须显式用更新者替换；backward 下行为同样正确。
+func (SyncEvent) ShouldReplaceInSeg(existing *types.Log, incoming *types.Log) bool {
+	if incoming.BlockNumber != existing.BlockNumber {
+		return incoming.BlockNumber > existing.BlockNumber
+	}
+	return incoming.Index > existing.Index
+}
+
+// ShouldReplaceInMerge 跨区块段合并去重键冲突时，同样保留 blockNumber 最新的事件；
+// 同一区块内保留序号靠后的。
 func (SyncEvent) ShouldReplaceInMerge(existing *types.Log, incoming *types.Log) bool {
 	if incoming.BlockNumber != existing.BlockNumber {
 		return incoming.BlockNumber > existing.BlockNumber

@@ -15,8 +15,8 @@ import (
 
 	modelcommon "github.com/beholder-daemon/internal/model/common"
 	svccommon "github.com/beholder-daemon/internal/service/common"
-	"github.com/beholder-daemon/internal/service/common/syncevent"
 	"github.com/beholder-daemon/internal/service/common/swapv2"
+	"github.com/beholder-daemon/internal/service/common/syncevent"
 	"github.com/beholder-daemon/internal/utils"
 )
 
@@ -40,6 +40,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "burnGet",
 		CallbackKey: "burn",
 		EventModel:  &modelcommon.BurnEvent{},
+		Direction:   "forward",
 		Topics: [][]ethcommon.Hash{
 			// Transfer 与 SwapV2 的 topic2 均为 to，筛选条件一致，合并到一次拉取
 			{ethcommon.HexToHash(TransferEventTopic), ethcommon.HexToHash(swapv2.SwapV2EventTopic)},

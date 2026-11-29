@@ -36,6 +36,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "burnOldGet",
 		CallbackKey: "burnOld",
 		EventModel:  &modelcommon.BurnEventOld{},
+		Direction:   "forward",
 		Topics: [][]ethcommon.Hash{
 			{ethcommon.HexToHash(TransferEventTopic)},
 			nil, // from 任意；自销毁由模型 ShouldIgnoreLog 排除

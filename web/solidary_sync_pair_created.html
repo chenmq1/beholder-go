@@ -66,6 +66,9 @@
         td .input-preview { display: inline-block; max-width: 180px; overflow: hidden;
             text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
         td.input-cell { white-space: normal; max-width: 180px; }
+        a.tx .alias-badge { display: inline-block; padding: 1px 7px; border-radius: 3px;
+            background: #fdf6ec; color: #e6a23c; font-weight: 700; font-size: 12px;
+            border: 1px solid #faecd8; font-family: -apple-system, "Segoe UI", sans-serif; }
     </style>
 </head>
 <body>
@@ -89,7 +92,8 @@
             <div class="field">
                 <label>排序</label>
                 <select id="sortBy">
-                    <option value="syncRepeatCount" selected>syncRepeatCount 倒序</option>
+                    <option value="syncBlock" selected>syncBlock 倒序</option>
+                    <option value="syncRepeatCount">syncRepeatCount 倒序</option>
                     <option value="address">address 升序</option>
                     <option value="createdBlock">createdBlock 倒序</option>
                 </select>
@@ -98,7 +102,7 @@
                 <button id="queryBtn" onclick="loadPage(0)">查询</button>
             </div>
         </div>
-        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。</div>
+        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。</div>
     </div>
 
     <div class="card">
@@ -112,9 +116,12 @@
                         <th>chainId</th>
                         <th>address (pair)</th>
                         <th class="group-s">syncTxHash</th>
+                        <th class="group-s" style="text-align:right;">syncBlock</th>
                         <th class="group-s" style="text-align:right;">syncRepeatCount</th>
                         <th class="group-p">token0</th>
+                        <th class="group-s" style="text-align:right;">reserve0 (1e18)</th>
                         <th class="group-p">token1</th>
+                        <th class="group-s" style="text-align:right;">reserve1 (1e18)</th>
                         <th class="group-p" style="text-align:right;">createdBlock</th>
                         <th style="text-align:right;">status</th>
                         <th>input</th>
@@ -134,7 +141,7 @@
 <script>
     // 链外链配置统一在 /web/chain_links.js（phalconTxUrl / scanAddressUrl）
 
-    const state = { content: [], total: 0, page: 0, size: 100, chainId: 2, sortBy: "syncRepeatCount", loading: false };
+    const state = { content: [], total: 0, page: 0, size: 100, chainId: 2, sortBy: "syncBlock", loading: false };
     // 当前编辑行的 address（同一时刻只允许编辑一行）
     let editingAddr = null;
 
@@ -154,6 +161,17 @@
         if (!addr) return '<td class="addr"></td>';
         const href = scanAddressUrl(chainId, addr);
         return `<td class="addr"><a class="tx" href="${href}" target="_blank">${addr}</a></td>`;
+    }
+
+    // token 列：命中 token_alias 时显示别名（badge），否则显示完整地址；
+    // 链接指向浏览器，title 悬停可看完整地址
+    function tokenCell(addr, alias, chainId) {
+        if (!addr) return '<td class="addr"></td>';
+        const href = scanAddressUrl(chainId, addr);
+        const label = alias
+            ? `<span class="alias-badge" title="${addr}">${escapeHtml(alias)}</span>`
+            : addr;
+        return `<td class="addr"><a class="tx" href="${href}" target="_blank" title="${addr}">${label}</a></td>`;
     }
 
     async function loadPage(page) {
@@ -215,9 +233,12 @@
                 <td class="num">${e.chainId}</td>
                 ${addrCell(e.address, state.chainId)}
                 ${hashCell(e.syncTxHash, state.chainId)}
+                <td class="num group-s">${e.syncBlock}</td>
                 <td class="num group-s">${e.syncRepeatCount}</td>
-                ${addrCell(e.token0, state.chainId)}
-                ${addrCell(e.token1, state.chainId)}
+                ${tokenCell(e.token0, e.token0Alias, state.chainId)}
+                <td class="num group-s">${e.reserve0Display || ""}</td>
+                ${tokenCell(e.token1, e.token1Alias, state.chainId)}
+                <td class="num group-s">${e.reserve1Display || ""}</td>
                 <td class="num group-p">${e.createdBlock}</td>
                 ${editing ? `
                     <td class="num"><input class="cell-edit num-edit" type="number" id="edit-status" value="${status}"></td>

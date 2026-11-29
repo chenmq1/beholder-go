@@ -48,7 +48,8 @@ const (
 	// DefaultSegmentSize 默认段长（并发分段每段块数）
 	DefaultSegmentSize = 9990
 	// DefaultStepLength 默认步长（段内每批查询块数）
-	DefaultStepLength = 999
+	// 取 499 避免首批发起即撞 provider「query exceeds max results 10000」上限
+	DefaultStepLength = 499
 	// IoExceptionRetry IO异常重试次数上限
 	IoExceptionRetry = 500
 )

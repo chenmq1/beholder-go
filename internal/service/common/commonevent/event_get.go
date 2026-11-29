@@ -25,6 +25,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *comm
 	return common.NewEventCollectService(db, clients, common.EventCollectConfig{
 		TaskType:    "commonEventGet",
 		CallbackKey: "commonEvent",
+		Direction:   "forward",
 		EventRegistry: map[string]common.EventDef{
 			"approve":     {Topic0: approve.ApprovalEventTopic, Model: &modelcommon.ApprovalEvent{}},
 			"pairCreated": {Topic0: paircreated.PairCreatedEventTopic, Model: &modelcommon.PairCreatedEvent{}},

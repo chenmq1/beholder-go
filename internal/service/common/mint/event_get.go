@@ -28,6 +28,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "mintGet",
 		CallbackKey: "mint",
 		EventModel:  &modelcommon.MintEvent{},
+		Direction:   "forward",
 		Topics: [][]ethcommon.Hash{
 			{ethcommon.HexToHash(TransferEventTopic)},
 			{zeroAddrTopic, deadAddrTopic},

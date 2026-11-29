@@ -21,6 +21,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "approveGet",
 		CallbackKey: "approval",
 		EventModel:  &modelcommon.ApprovalEvent{},
+		Direction:   "forward",
 		Topics:      [][]ethcommon.Hash{{ethcommon.HexToHash(ApprovalEventTopic)}},
 	})
 }

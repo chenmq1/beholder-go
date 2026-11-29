@@ -113,6 +113,30 @@ type segCorrelater interface {
 	ShouldCorrelateInSeg(l *types.Log, mainIdx int, main, aux []types.Log) bool
 }
 
+// SegmentAggregator 段内旁路聚合接口（可选）：让模型能观察段内每一条原始日志，
+// 包括被 ShouldIgnoreLog / ShouldCorrelateInSeg 过滤掉的日志，用于聚合不入库的
+// 副字段（如普通 Sync 的 reserve）。
+//   - NewSegmentState: 每个区块段创建一份独立状态（段内无锁，并发安全）
+//   - Aggregate: 段内每条原始日志都调用（在过滤之前），模型自行决定聚合什么
+//   - MergeSegmentState: 全部段完成后顺序调用，把段状态合并进全局状态
+type SegmentAggregator interface {
+	NewSegmentState() interface{}
+	Aggregate(state interface{}, l *types.Log, mainIdx int, main, aux []types.Log)
+	MergeSegmentState(global, segment interface{})
+}
+
+// SideResultProvider 收集器对外暴露旁路聚合的合并结果（由 eventCollector 实现）。
+type SideResultProvider interface {
+	SideResult() interface{}
+}
+
+// CustomPostProcessor 自定义入库接口（可选）：模型实现后，PostProcess 会调用它
+// 而非通用 insertSQL 路径，便于手写多版本列门控等复杂 SQL。
+// side 为 SegmentAggregator 合并后的全局状态（未实现 SegmentAggregator 时为 nil）。
+type CustomPostProcessor interface {
+	PostProcess(db *gorm.DB, events map[string]types.Log, counts map[string]int, side interface{}, chainId int) (int, error)
+}
+
 type sourceKind int
 
 const (
@@ -135,19 +159,20 @@ type planField struct {
 type eventPlan struct {
 	structType     reflect.Type
 	tableName      string
-	insertFields   []planField                              // 有 json 来源的字段（入库列）
-	plainFields    []planField                              // 无事件来源的普通列（INSERT 写零值/NULL，冲突不更新）
-	chainIdIdx     int                                      // chain_id 字段下标，-1 表示无
-	pkFields       []planField                              // 主键字段（不含 chain_id），用于去重
-	repeatCountIdx int                                      // repeat_count 字段下标，-1 表示无
-	blockNumberCol string                                   // block_number 列名（json:"blockNumber" 字段），空表示无
-	segReplaceFn   func(existing, incoming *types.Log) bool // ShouldReplaceInSeg 策略，nil = 首见保留
-	mergeReplaceFn func(existing, incoming *types.Log) bool // ShouldReplaceInMerge 策略，nil = 首见保留
-	ignoreFn       func(l *types.Log) bool                  // ShouldIgnoreLog 过滤，nil = 不过滤
+	insertFields   []planField                                                 // 有 json 来源的字段（入库列）
+	plainFields    []planField                                                 // 无事件来源的普通列（INSERT 写零值/NULL，冲突不更新）
+	chainIdIdx     int                                                         // chain_id 字段下标，-1 表示无
+	pkFields       []planField                                                 // 主键字段（不含 chain_id），用于去重
+	repeatCountIdx int                                                         // repeat_count 字段下标，-1 表示无
+	blockNumberCol string                                                      // block_number 列名（json:"blockNumber" 字段），空表示无
+	segReplaceFn   func(existing, incoming *types.Log) bool                    // ShouldReplaceInSeg 策略，nil = 首见保留
+	mergeReplaceFn func(existing, incoming *types.Log) bool                    // ShouldReplaceInMerge 策略，nil = 首见保留
+	ignoreFn       func(l *types.Log) bool                                     // ShouldIgnoreLog 过滤，nil = 不过滤
 	correlateFn    func(l *types.Log, mainIdx int, main, aux []types.Log) bool // ShouldCorrelateInSeg 段内关联过滤，nil = 保留
-	dedupForward   bool                                     // 去重遍历方向：false（默认）= 反向（Backward 语义）
-	dataTypes      []abi.Type                               // DataFormat 解析结果，nil 表示未声明
-	dataArgs       abi.Arguments                            // dataTypes 非空时预构造，用于 Unpack
+	segAgg         SegmentAggregator                                           // 旁路聚合器，nil 表示模型未实现
+	dedupForward   bool                                                        // 去重遍历方向：false（默认）= 反向（Backward 语义）
+	dataTypes      []abi.Type                                                  // DataFormat 解析结果，nil 表示未声明
+	dataArgs       abi.Arguments                                               // dataTypes 非空时预构造，用于 Unpack
 }
 
 // buildEventPlan 通过反射解析事件模型的结构定义
@@ -254,6 +279,9 @@ func buildEventPlan(model interface{}) (*eventPlan, error) {
 	}
 	if sc, ok := model.(segCorrelater); ok {
 		plan.correlateFn = sc.ShouldCorrelateInSeg
+	}
+	if sa, ok := model.(SegmentAggregator); ok {
+		plan.segAgg = sa
 	}
 
 	if len(plan.pkFields) == 0 {
@@ -625,7 +653,10 @@ func normalizeForDB(v interface{}) interface{} {
 // 返回实际新增入库条数（RowsAffected 为 1 的次数，冲突更新不计数）。
 // 单条转换或入库失败不影响其余事件，错误经聚合后返回。
 // 若 counts 非空且模型含 repeat_count 列，则将每个 key 的出现次数写入该列。
-func PostProcess(db *gorm.DB, events map[string]types.Log, counts map[string]int, chainId int, eventModel interface{}) (int, error) {
+func PostProcess(db *gorm.DB, events map[string]types.Log, counts map[string]int, side interface{}, chainId int, eventModel interface{}) (int, error) {
+	if cp, ok := eventModel.(CustomPostProcessor); ok {
+		return cp.PostProcess(db, events, counts, side, chainId)
+	}
 	if len(events) == 0 {
 		return 0, nil
 	}
@@ -744,22 +775,31 @@ func NewCollector(process ProcessFunc, eventModel interface{}) (ConcurrentCollec
 	if err != nil {
 		return nil, err
 	}
-	return &eventCollector{plan: plan, events: map[string]types.Log{}, counts: map[string]int{}}, nil
+	ec := &eventCollector{plan: plan, events: map[string]types.Log{}, counts: map[string]int{}}
+	if plan.segAgg != nil {
+		ec.sideState = plan.segAgg.NewSegmentState()
+	}
+	return ec, nil
 }
 
 // eventCollector 单模型收集器：events/counts 为合并后的全局结果
 type eventCollector struct {
-	plan    *eventPlan
-	process ProcessFunc
-	events  map[string]types.Log
-	counts  map[string]int // 每个 key 的出现次数（含首次）
+	plan      *eventPlan
+	process   ProcessFunc
+	events    map[string]types.Log
+	counts    map[string]int // 每个 key 的出现次数（含首次）
+	sideState interface{}    // SegmentAggregator 合并后的全局旁路状态，未实现时为 nil
 }
 
 func (c *eventCollector) NewSegment() SegmentCollector {
 	if c.plan == nil {
 		return segmentFunc{c.process}
 	}
-	return &segmentCollector{plan: c.plan, events: map[string]types.Log{}, counts: map[string]int{}}
+	sc := &segmentCollector{plan: c.plan, events: map[string]types.Log{}, counts: map[string]int{}}
+	if c.plan.segAgg != nil {
+		sc.segState = c.plan.segAgg.NewSegmentState()
+	}
+	return sc
 }
 
 // Merge 合并区块段本地结果：重复 key 按 ShouldReplaceInMerge 决定保留（未实现则首见保留），counts 累加
@@ -778,17 +818,24 @@ func (c *eventCollector) Merge(seg SegmentCollector) {
 	for k, v := range sc.counts {
 		c.counts[k] += v
 	}
+	if c.plan.segAgg != nil && sc.segState != nil {
+		c.plan.segAgg.MergeSegmentState(c.sideState, sc.segState)
+	}
 }
 
 func (c *eventCollector) Events() map[string]types.Log { return c.events }
 func (c *eventCollector) Counts() map[string]int       { return c.counts }
 
+// SideResult 暴露 SegmentAggregator 合并后的全局旁路状态（供 CustomPostProcessor 消费）
+func (c *eventCollector) SideResult() interface{} { return c.sideState }
+
 // segmentCollector 区块段本地收集器（无锁）：按模型主键去重，value 存原始事件
 type segmentCollector struct {
-	plan    *eventPlan
-	events  map[string]types.Log
-	counts  map[string]int
-	auxLogs []types.Log // 当前段额外拉取的辅助日志（ConcurrentConfig.AuxFilter），用于段内关联
+	plan     *eventPlan
+	events   map[string]types.Log
+	counts   map[string]int
+	auxLogs  []types.Log // 当前段额外拉取的辅助日志（ConcurrentConfig.AuxFilter），用于段内关联
+	segState interface{} // SegmentAggregator 的段内状态，未实现时为 nil
 }
 
 // SetAuxLogs 注入当前区块段的辅助日志（由框架在 Process 之前调用）
@@ -803,6 +850,9 @@ func (s *segmentCollector) Process() ProcessFunc {
 				i = n - 1 - j // 默认反向遍历：Backward 拉取语义下首见即最新
 			}
 			l := &logs[i]
+			if s.plan.segAgg != nil {
+				s.plan.segAgg.Aggregate(s.segState, l, i, logs, s.auxLogs)
+			}
 			if s.plan.ignoreFn != nil && s.plan.ignoreFn(l) {
 				continue
 			}

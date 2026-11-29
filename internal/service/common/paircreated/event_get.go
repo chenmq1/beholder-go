@@ -23,6 +23,7 @@ func NewEventGetService(db *gorm.DB, clients map[string]*utils.Web3Client) *svcc
 		TaskType:    "pairCreatedGet",
 		CallbackKey: "pairCreated",
 		EventModel:  &modelcommon.PairCreatedEvent{},
+		Direction:   "forward",
 		Topics: [][]ethcommon.Hash{
 			{ethcommon.HexToHash(PairCreatedEventTopic)},
 		},
