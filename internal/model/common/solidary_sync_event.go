@@ -181,17 +181,35 @@ const solidarySyncInsertSQL = "INSERT INTO `solidary_sync_event` " +
 	"reserve_block_number = GREATEST(reserve_block_number, VALUES(reserve_block_number)), " +
 	"repeat_count = repeat_count + VALUES(repeat_count)"
 
-// PostProcess 自定义入库，覆盖通用 insertSQL 路径。孤立 Sync 的 tx 字段与任意 Sync 的
-// 最新 reserve 合并写入：tx 侧用 block_number 门控，reserve 侧用 reserve_block_number 门控，
-// 两套独立只进不退。side 为 SegmentAggregator 合并后的全局 reserve 状态。
-// 表语义不变：仅为 events 中已存在的孤立 pair 行写 reserve，不为仅出现普通 Sync 的 pair 新建行。
+// solidaryReserveUpdateSQL 仅刷新已有行的 reserve（不插入新行）：
+// 用于本次只出普通 Sync、但库里已有行的 pair。reserve_block_number 门控保证只进不退。
+const solidaryReserveUpdateSQL = "UPDATE `solidary_sync_event` " +
+	"SET reserve0 = IF(? >= reserve_block_number, ?, reserve0), " +
+	"reserve1 = IF(? >= reserve_block_number, ?, reserve1), " +
+	"reserve_block_number = GREATEST(reserve_block_number, ?) " +
+	"WHERE chain_id = ? AND address = ?"
+
+// PostProcess 自定义入库，覆盖通用 insertSQL 路径。
+// side 为 SegmentAggregator 合并后的全局 reserve 状态（全量 pair 的最新任意 Sync reserve）。
+// 分两类写入：
+//  1. 本次出了孤立事件的 pair（events 中）：完整 upsert——tx 用 block_number 门控、
+//     reserve 用 reserve_block_number 门控、repeat_count 累加，必要时建新行。
+//  2. 本次只出普通 Sync、但库里已有行的 pair（side 中有、events 中无）：仅刷新 reserve，
+//     不建新行（表语义保持「孤立 pair 注册表」不变）。
+//
+// 两套门控各自独立、只进不退。
 func (SolidarySyncEvent) PostProcess(db *gorm.DB, events map[string]types.Log, counts map[string]int, side interface{}, chainId int) (int, error) {
-	if len(events) == 0 {
+	sideMap, _ := side.(solidaryReserveState)
+	if len(events) == 0 && len(sideMap) == 0 {
 		return 0, nil
 	}
-	sideMap, _ := side.(solidaryReserveState)
-	inserted := 0
-	var errs []error
+
+	// 孤立事件按 address 建反查表（address -> 最新孤立 log + repeat_count）
+	type isolatedRow struct {
+		log    types.Log
+		repeat int
+	}
+	isolated := make(map[string]isolatedRow, len(events))
 	for key, l := range events {
 		rc := 1
 		if counts != nil {
@@ -199,7 +217,14 @@ func (SolidarySyncEvent) PostProcess(db *gorm.DB, events map[string]types.Log, c
 				rc = c
 			}
 		}
-		addr := strings.ToLower(l.Address.Hex())
+		isolated[strings.ToLower(l.Address.Hex())] = isolatedRow{log: l, repeat: rc}
+	}
+
+	inserted := 0
+	var errs []error
+
+	// 1) 孤立 pair：完整 upsert（tx + reserve 双门控 + repeat_count），必要时建新行
+	for addr, row := range isolated {
 		var r0, r1 string
 		var rbn uint64
 		if e, ok := sideMap[addr]; ok {
@@ -208,16 +233,30 @@ func (SolidarySyncEvent) PostProcess(db *gorm.DB, events map[string]types.Log, c
 			r0, r1 = "0", "0"
 		}
 		result := db.Exec(solidarySyncInsertSQL,
-			chainId, addr, l.BlockNumber, strings.ToLower(l.TxHash.Hex()), rc, r0, r1, rbn,
+			chainId, addr, row.log.BlockNumber, strings.ToLower(row.log.TxHash.Hex()), row.repeat, r0, r1, rbn,
 		)
 		if result.Error != nil {
-			errs = append(errs, fmt.Errorf("tx %s 入库失败: %w", l.TxHash.Hex(), result.Error))
+			errs = append(errs, fmt.Errorf("tx %s 入库失败: %w", row.log.TxHash.Hex(), result.Error))
 			continue
 		}
 		if result.RowsAffected == 1 {
 			inserted++
 		}
 	}
+
+	// 2) 只出普通 Sync、但库里已有行的 pair：仅刷新 reserve，WHERE 命中才更新，不建新行
+	for addr, e := range sideMap {
+		if _, ok := isolated[addr]; ok {
+			continue // 已在第 1 步处理
+		}
+		r0, r1, rbn := e.Reserve0.String(), e.Reserve1.String(), e.Block
+		result := db.Exec(solidaryReserveUpdateSQL, rbn, r0, rbn, r1, rbn, chainId, addr)
+		if result.Error != nil {
+			errs = append(errs, fmt.Errorf("pair %s reserve 刷新失败: %w", addr, result.Error))
+			continue
+		}
+	}
+
 	return inserted, errors.Join(errs...)
 }
 

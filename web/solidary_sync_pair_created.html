@@ -93,7 +93,7 @@
                 <label>排序</label>
                 <select id="sortBy">
                     <option value="syncBlock" selected>syncBlock 倒序</option>
-                    <option value="syncRepeatCount">syncRepeatCount 倒序</option>
+                    <option value="syncRepeatCount">syncC 倒序</option>
                     <option value="address">address 升序</option>
                     <option value="createdBlock">createdBlock 倒序</option>
                 </select>
@@ -117,12 +117,13 @@
                         <th>address (pair)</th>
                         <th class="group-s">syncTxHash</th>
                         <th class="group-s" style="text-align:right;">syncBlock</th>
-                        <th class="group-s" style="text-align:right;">syncRepeatCount</th>
+                        <th class="group-s" style="text-align:right;">syncC</th>
                         <th class="group-p">token0</th>
                         <th class="group-s" style="text-align:right;">reserve0 (1e18)</th>
                         <th class="group-p">token1</th>
                         <th class="group-s" style="text-align:right;">reserve1 (1e18)</th>
                         <th class="group-p" style="text-align:right;">createdBlock</th>
+                        <th style="text-align:right;">diff</th>
                         <th style="text-align:right;">status</th>
                         <th>input</th>
                         <th>操作</th>
@@ -240,6 +241,7 @@
                 ${tokenCell(e.token1, e.token1Alias, state.chainId)}
                 <td class="num group-s">${e.reserve1Display || ""}</td>
                 <td class="num group-p">${e.createdBlock}</td>
+                <td class="num">${e.diff}</td>
                 ${editing ? `
                     <td class="num"><input class="cell-edit num-edit" type="number" id="edit-status" value="${status}"></td>
                     <td class="input-cell"><input class="cell-edit" type="text" id="edit-input" value="${escapeHtml(input)}"></td>

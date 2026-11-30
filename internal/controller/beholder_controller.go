@@ -868,7 +868,9 @@ func (c *BeholderController) getBurnsPaged(ctx *gin.Context) {
 // getSolidaryBurnCrossPaged 分页查询 solidary_sync_event × burn_event_old 交集
 // GET /api/solidary-burn-cross/paged?chainId=2&page=0&size=100&sortBy=syncRepeatCount
 // Join: solidary_sync_event s INNER JOIN burn_event_old o
-//   ON s.chain_id = o.chain_id AND s.address = o.from_addr
+//
+//	ON s.chain_id = o.chain_id AND s.address = o.from_addr
+//
 // 返回两边字段：chainId/address/syncTxHash/syncRepeatCount/burnTxHash/burnRepeatCount
 func (c *BeholderController) getSolidaryBurnCrossPaged(ctx *gin.Context) {
 	chainId, _ := strconv.Atoi(ctx.DefaultQuery("chainId", "2"))
@@ -954,8 +956,8 @@ func (c *BeholderController) getSolidaryBurnCrossPaged(ctx *gin.Context) {
 }
 
 // formatReserveForDisplay 把 *big.Int 的十进制字符串（uint112 reserve）除以 1e18，
-// 保留 4 位小数返回展示串。空值/解析失败返回空串。用 big.Float 256 位精度避免
-// uint112（最多 34 位十进制）在 float64 下丢精度而影响第 4 位小数。
+// 用科学计数法（尾数 4 位小数）返回展示串。空值/解析失败返回空串。用 big.Float 256 位
+// 精度避免 uint112（最多 34 位十进制）在 float64 下丢精度。
 func formatReserveForDisplay(raw *string) string {
 	if raw == nil || *raw == "" {
 		return ""
@@ -967,13 +969,15 @@ func formatReserveForDisplay(raw *string) string {
 	f := new(big.Float).SetPrec(256).SetInt(v)
 	div := new(big.Float).SetPrec(256).SetInt(big.NewInt(1000000000000000000))
 	f.Quo(f, div)
-	return f.Text('f', 4)
+	return f.Text('e', 4)
 }
 
 // getSolidaryPairCreatedPaged solidary_sync_event × pair_created_event 交集查询（分页）
 // GET /api/solidary-pair-created/paged?chainId=2&page=0&size=100&sortBy=syncBlock
 // Join: solidary_sync_event s INNER JOIN pair_created_event p
-//   ON s.chain_id = p.chain_id AND s.address = p.pair_address
+//
+//	ON s.chain_id = p.chain_id AND s.address = p.pair_address
+//
 // 返回两边字段：chainId/address/syncTxHash/syncBlock/syncRepeatCount/token0/token1/createdBlock
 // LEFT JOIN input i（键：chain_id + address=pair 地址）带出 status/input，可能为 NULL
 // LEFT JOIN token_alias 两次：token0/token1 命中别名表时带出 alias（前端展示用 badge 替代完整地址）
@@ -1045,6 +1049,7 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		Token0          string  `gorm:"column:token0" json:"token0"`
 		Token1          string  `gorm:"column:token1" json:"token1"`
 		CreatedBlock    uint64  `gorm:"column:created_block" json:"createdBlock"`
+		Diff            int64   `gorm:"-" json:"diff"`
 		Status          *int    `gorm:"column:status" json:"status"`
 		Input           *string `gorm:"column:input" json:"input"`
 		// token0/token1 在 token_alias 表中命中时的别名（LEFT JOIN，未命中为 null）
@@ -1060,6 +1065,7 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 	for i := range rows {
 		rows[i].Reserve0Display = formatReserveForDisplay(rows[i].Reserve0)
 		rows[i].Reserve1Display = formatReserveForDisplay(rows[i].Reserve1)
+		rows[i].Diff = int64(rows[i].SyncBlock) - int64(rows[i].CreatedBlock)
 	}
 
 	// 统计总数
