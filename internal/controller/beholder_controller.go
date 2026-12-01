@@ -987,6 +987,31 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 	size, _ := strconv.Atoi(ctx.DefaultQuery("size", "100"))
 	sortBy := ctx.DefaultQuery("sortBy", "syncBlock")
 
+	// diff 筛选（可选）：仅当请求带合法 minDiff 时才加条件，否则不过滤（返回全部）
+	baseArgs := []interface{}{chainId}
+	diffFilter := ""
+	if v, err := strconv.ParseInt(ctx.Query("minDiff"), 10, 64); err == nil {
+		// block_number 是 BIGINT UNSIGNED，直接相减在 syncBlock < createdBlock 时下溢触发 1690；
+		// CAST 成 SIGNED 再减（现实块号远小于 2^63，CAST 安全）
+		diffFilter = " AND (CAST(s.block_number AS SIGNED) - CAST(p.block_number AS SIGNED)) > ?"
+		baseArgs = append(baseArgs, v)
+	}
+
+	// 价值筛选（可选）：勾选时仅保留 token0 或 token1 有 alias、且该侧储备价值 > 阈值的行。
+	// 储备价值 = (reserve / 10^decimals) * usdt_value；reserve 在库中是原始 uint112 串，
+	// 需 CAST 成 DECIMAL 并除以代币精度（取自 alias 表 decimals）。
+	valueFilter := ""
+	if v, err := strconv.ParseFloat(ctx.Query("minUsdt"), 64); err == nil {
+		valueFilter = ` AND (
+			(ta0.address IS NOT NULL AND ta0.usdt_value > 0
+				AND (COALESCE(CAST(s.reserve0 AS DECIMAL(65,0)),0) / POW(10, ta0.decimals)) * ta0.usdt_value > ?)
+			OR
+			(ta1.address IS NOT NULL AND ta1.usdt_value > 0
+				AND (COALESCE(CAST(s.reserve1 AS DECIMAL(65,0)),0) / POW(10, ta1.decimals)) * ta1.usdt_value > ?)
+		)`
+		baseArgs = append(baseArgs, v, v)
+	}
+
 	if size <= 0 || size > 1000 {
 		size = 100
 	}
@@ -1032,7 +1057,7 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		  ON ta0.chain_id = s.chain_id AND ta0.address = p.token0
 		LEFT JOIN token_alias ta1
 		  ON ta1.chain_id = s.chain_id AND ta1.address = p.token1
-		WHERE s.chain_id = ?
+		WHERE s.chain_id = ?` + diffFilter + valueFilter + `
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
 
@@ -1058,7 +1083,8 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 	}
 
 	var rows []crossRow
-	if err := c.db.Raw(selectSQL, chainId, size, page*size).Scan(&rows).Error; err != nil {
+	selectArgs := append(append([]interface{}{}, baseArgs...), size, page*size)
+	if err := c.db.Raw(selectSQL, selectArgs...).Scan(&rows).Error; err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -1074,9 +1100,13 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		FROM solidary_sync_event s
 		INNER JOIN pair_created_event p
 		  ON p.chain_id = s.chain_id AND p.pair_address = s.address
-		WHERE s.chain_id = ?`
+		LEFT JOIN token_alias ta0
+		  ON ta0.chain_id = s.chain_id AND ta0.address = p.token0
+		LEFT JOIN token_alias ta1
+		  ON ta1.chain_id = s.chain_id AND ta1.address = p.token1
+		WHERE s.chain_id = ?` + diffFilter + valueFilter
 	var total int
-	c.db.Raw(countSQL, chainId).Count(&total)
+	c.db.Raw(countSQL, baseArgs...).Count(&total)
 
 	ctx.JSON(http.StatusOK, gin.H{
 		"content": rows,

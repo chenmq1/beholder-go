@@ -99,6 +99,14 @@
                 </select>
             </div>
             <div class="field">
+                <label><input type="checkbox" id="diffFilterEnabled"> diff &gt;</label>
+                <input id="minDiff" type="number" value="10000" style="width:90px;">
+            </div>
+            <div class="field">
+                <label><input type="checkbox" id="valueFilterEnabled"> 价值&gt;</label>
+                <input id="minUsdt" type="number" step="any" value="100" style="width:110px;">
+            </div>
+            <div class="field">
                 <button id="queryBtn" onclick="loadPage(0)">查询</button>
             </div>
         </div>
@@ -178,6 +186,10 @@
     async function loadPage(page) {
         const chainId = parseInt(document.getElementById("chainId").value);
         const sortBy = document.getElementById("sortBy").value;
+        const diffEnabled = document.getElementById("diffFilterEnabled").checked;
+        const minDiff = document.getElementById("minDiff").value;
+        const valueEnabled = document.getElementById("valueFilterEnabled").checked;
+        const minUsdt = document.getElementById("minUsdt").value;
         if (page < 0) page = 0;
 
         document.getElementById("status").style.display = "block";
@@ -188,7 +200,9 @@
         document.getElementById("meta").style.display = "none";
 
         try {
-            const url = `/api/solidary-pair-created/paged?chainId=${chainId}&page=${page}&size=100&sortBy=${sortBy}`;
+            let url = `/api/solidary-pair-created/paged?chainId=${chainId}&page=${page}&size=100&sortBy=${sortBy}`;
+            if (diffEnabled) url += `&minDiff=${encodeURIComponent(minDiff)}`;
+            if (valueEnabled) url += `&minUsdt=${encodeURIComponent(minUsdt)}`;
             const res = await fetch(url);
             if (!res.ok) {
                 const errText = await res.text();
