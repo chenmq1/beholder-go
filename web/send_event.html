@@ -69,6 +69,7 @@
                     <option value="swapV3">swapV3（独立，V3兑换）</option>
                     <option value="sync">sync（独立，储备同步）</option>
                     <option value="solidarySync">solidarySync（孤立 Sync，后面无 Swap）</option>
+                    <option value="solidarySyncAndPairCreated">solidarySyncAndPairCreated（先抓孤立 Sync，再抓建对）</option>
                     <option value="solidaryMint">solidaryMint（孤立 Mint，排除流动性添加）</option>
                 </select>
             </div>
@@ -103,9 +104,11 @@
             </div>
             <div class="hint">来自 commonevent 注册表；burn 走独立 function，不在此列。</div>
         </div>
-        <div class="form-row" style="margin-top: 16px;">
+        <div class="form-row" style="margin-top: 16px; align-items: center;">
             <button id="sendBtn" onclick="sendTask()">发送任务</button>
+            <button id="fillBtn" class="secondary" onclick="fillResumeRange()">填入续扫区间</button>
             <button id="advanceBtn" class="secondary" onclick="advanceBlocks()">继续发送</button>
+            <span class="hint" id="latestBlockHint" style="margin:0;">链上最新块：加载中…</span>
         </div>
         <div class="result" id="result"></div>
         <div class="msg-preview" id="preview"></div>
@@ -174,6 +177,59 @@
             alert("已递进，请手动提交");
         }
 
+        // 拉取续扫元信息（链上最新块 / 最近成功 end_block / 建议区间）
+        async function fetchMeta() {
+            const fn = document.getElementById("function").value;
+            const chainId = document.getElementById("chainId").value;
+            let url = `/api/collect/meta?chainId=${encodeURIComponent(chainId)}&function=${encodeURIComponent(fn)}`;
+            if (fn === "commonEvent") {
+                const picked = COMMON_EVENTS.filter(v => document.querySelector(`#events input[value="${v}"]`).checked);
+                if (picked.length) url += `&events=${encodeURIComponent(picked.join(","))}`;
+            }
+            const resp = await fetch(url);
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+            return data;
+        }
+
+        function showLatestBlock(n) {
+            const el = document.getElementById("latestBlockHint");
+            el.textContent = "链上最新块：" + (n == null ? "-" : Number(n).toLocaleString());
+        }
+
+        // 点击：把最近成功块填入 startBlock，+20w（不超过链上最新）填入 endBlock
+        async function fillResumeRange() {
+            const resultEl = document.getElementById("result");
+            try {
+                const data = await fetchMeta();
+                showLatestBlock(data.latestBlock);
+                const sb = BigInt(data.suggestedStart);
+                const eb = BigInt(data.suggestedEnd);
+                document.getElementById("startBlock").value = sb.toString();
+                document.getElementById("endBlock").value = eb.toString();
+                renderPreview();
+                resultEl.className = "result ok";
+                if (eb <= sb) {
+                    resultEl.textContent = `已追平链上最新块 ${Number(data.latestBlock).toLocaleString()}，无新区间可扫`;
+                } else {
+                    resultEl.textContent = `已填入：startBlock=${sb}，endBlock=${eb}（链上最新 ${Number(data.latestBlock).toLocaleString()}，最近成功 ${Number(data.lastEndBlock).toLocaleString()}）`;
+                }
+            } catch (err) {
+                resultEl.className = "result err";
+                resultEl.textContent = "✗ " + err.message;
+            }
+        }
+
+        // 只刷新最新块显示，不改动输入框（切换链/function/events 时触发）
+        async function refreshLatestOnly() {
+            try {
+                const data = await fetchMeta();
+                showLatestBlock(data.latestBlock);
+            } catch (e) {
+                showLatestBlock(null);
+            }
+        }
+
         // 发送
         async function sendTask() {
             const msg = buildMessage();
@@ -205,11 +261,15 @@
             document.getElementById(id).addEventListener("input", () => { syncEventsState(); renderPreview(); });
             document.getElementById(id).addEventListener("change", () => { syncEventsState(); renderPreview(); });
         });
-        document.querySelectorAll("#events input").forEach(cb => cb.addEventListener("change", renderPreview));
+        // 切换链 / function / events 时刷新最新块显示（callbackKey 可能随之变化）
+        document.getElementById("function").addEventListener("change", refreshLatestOnly);
+        document.getElementById("chainId").addEventListener("change", refreshLatestOnly);
+        document.querySelectorAll("#events input").forEach(cb => cb.addEventListener("change", () => { renderPreview(); refreshLatestOnly(); }));
 
         // 初始化
         syncEventsState();
         renderPreview();
+        refreshLatestOnly();
     </script>
 </body>
 </html>

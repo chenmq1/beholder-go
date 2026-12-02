@@ -314,6 +314,18 @@ func (s *TaskProcessingService) ProcessTask(message map[string]interface{}) {
 					fmt.Printf("未知任务类型: %s\n", task)
 				}
 			}
+		} else if function == "solidarySyncAndPairCreated" {
+			// 聚合触发：先抓 solidarySync，再抓 pairCreated（同一条消息的 chainId，各自独立续扫）。
+			// 消费端单 goroutine 串行，二者顺序执行、互不并发。
+			if task, ok := message["task"].(string); ok {
+				switch task {
+				case "collect":
+					s.solidarySyncGetService.ProcessTask(message)
+					s.pairCreatedEventGetService.ProcessTask(message)
+				default:
+					fmt.Printf("未知任务类型: %s\n", task)
+				}
+			}
 		}
 	}
 }

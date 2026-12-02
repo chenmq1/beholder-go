@@ -130,6 +130,7 @@
                         <th class="group-s" style="text-align:right;">reserve0 (1e18)</th>
                         <th class="group-p">token1</th>
                         <th class="group-s" style="text-align:right;">reserve1 (1e18)</th>
+                        <th class="group-s" style="text-align:right;">$</th>
                         <th class="group-p" style="text-align:right;">createdBlock</th>
                         <th style="text-align:right;">diff</th>
                         <th style="text-align:right;">status</th>
@@ -181,6 +182,12 @@
             ? `<span class="alias-badge" title="${addr}">${escapeHtml(alias)}</span>`
             : addr;
         return `<td class="addr"><a class="tx" href="${href}" target="_blank" title="${addr}">${label}</a></td>`;
+    }
+
+    // 价值列：科学计数法保留 1 位小数；无 alias（null）或为 0 时留空
+    function formatUsd(v) {
+        if (v == null || Number(v) === 0) return "";
+        return Number(v).toExponential(1);
     }
 
     async function loadPage(page) {
@@ -254,6 +261,7 @@
                 <td class="num group-s">${e.reserve0Display || ""}</td>
                 ${tokenCell(e.token1, e.token1Alias, state.chainId)}
                 <td class="num group-s">${e.reserve1Display || ""}</td>
+                <td class="num group-s">${formatUsd(e.usdValue)}</td>
                 <td class="num group-p">${e.createdBlock}</td>
                 <td class="num">${e.diff}</td>
                 ${editing ? `

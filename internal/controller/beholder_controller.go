@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/beholder-daemon/internal/model/uniswapcallback"
 	modelwl "github.com/beholder-daemon/internal/model/watchlist"
 	"github.com/beholder-daemon/internal/service"
+	"github.com/beholder-daemon/internal/service/common"
 	"github.com/beholder-daemon/internal/service/getcode"
 	instantcommon "github.com/beholder-daemon/internal/service/instant-common"
 	"github.com/beholder-daemon/internal/service/watchlist"
@@ -25,6 +28,7 @@ import (
 type BeholderController struct {
 	db              *gorm.DB
 	publisher       *service.RabbitMQPublisher
+	clients         map[string]*utils.Web3Client
 	approvalInstant *instantcommon.ApprovalInstantService
 	eventInstant    *instantcommon.EventInstantService
 	txVerifyInstant *instantcommon.TxVerifyService
@@ -37,6 +41,7 @@ func NewBeholderController(db *gorm.DB, publisher *service.RabbitMQPublisher, cl
 	return &BeholderController{
 		db:              db,
 		publisher:       publisher,
+		clients:         clients,
 		approvalInstant: instantcommon.NewApprovalInstantService(clients),
 		eventInstant:    instantcommon.NewEventInstantService(clients, db),
 		txVerifyInstant: instantcommon.NewTxVerifyService(clients, db),
@@ -84,6 +89,8 @@ func (c *BeholderController) RegisterRoutes(router *gin.Engine) {
 
 		// 通用任务发送：直接把前端组装的 JSON 投递到 MQ，不依赖预设的 taskMessages
 		api.POST("/tasks/send", c.sendTaskMessage)
+		// 续扫元信息：返回链上最新块 + 该 function 最近成功任务的 end_block + 建议区间
+		api.GET("/collect/meta", c.getCollectMeta)
 
 		// 函数调用监控（watchlist）
 		wl := api.Group("/watchlist")
@@ -144,6 +151,119 @@ func (c *BeholderController) sendTaskMessage(ctx *gin.Context) {
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"message": "任务已发送", "payload": msg})
+}
+
+// getCollectMeta 返回某链/某 function 的续扫元信息，供发送页面一键填入区间：
+//   - latestBlock：链上最新块
+//   - lastEndBlock：该 function 最近成功任务（status=0）的 end_block（多个 callbackKey 取最大）
+//   - suggestedStart：= lastEndBlock
+//   - suggestedEnd：= lastEndBlock + MaxBlockPerTask，且不超过链上最新块
+//
+// Query: chainId（必填）、function（必填）、events（仅 commonEvent，逗号分隔）
+func (c *BeholderController) getCollectMeta(ctx *gin.Context) {
+	chainId, err := strconv.Atoi(ctx.DefaultQuery("chainId", "0"))
+	if err != nil || chainId <= 0 {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "缺少或非法的 chainId"})
+		return
+	}
+	function := strings.TrimSpace(ctx.Query("function"))
+	if function == "" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "缺少 function"})
+		return
+	}
+
+	keys := callbackKeysForFunction(function, ctx.Query("events"))
+	if len(keys) == 0 {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "未知 function: " + function})
+		return
+	}
+
+	// 链上最新块
+	client, ok := c.clients[utils.ChainNameById(chainId)]
+	if !ok || client == nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("找不到 chainId %d 的客户端", chainId)})
+		return
+	}
+	latest, err := client.EthClient.BlockNumber(context.Background())
+	if err != nil {
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "获取链上最新块失败: " + err.Error()})
+		return
+	}
+
+	// 各 callbackKey 最近成功任务的最大 end_block（与 ProcessTask 续扫定位一致）
+	var lastEnd uint64
+	for _, k := range keys {
+		var task uniswapcallback.SwapCallbackTask
+		if e := c.db.Where("chain_id = ? AND status = 0 AND callback_key = ?", chainId, k).
+			Order("end_block DESC").First(&task).Error; e == nil && task.EndBlock > lastEnd {
+			lastEnd = task.EndBlock
+		}
+	}
+
+	suggestedStart := lastEnd
+	suggestedEnd := lastEnd + uint64(common.MaxBlockPerTask)
+	if suggestedEnd > latest {
+		suggestedEnd = latest
+	}
+
+	ctx.JSON(http.StatusOK, gin.H{
+		"latestBlock":    latest,
+		"lastEndBlock":   lastEnd,
+		"suggestedStart": suggestedStart,
+		"suggestedEnd":   suggestedEnd,
+	})
+}
+
+// callbackKeysForFunction 按 function（及 commonEvent 的 events 子集）返回对应的续扫 callbackKey 列表，
+// 与 EventCollectService.ProcessTask 的续扫定位逻辑保持一致。
+func callbackKeysForFunction(function, eventsStr string) []string {
+	switch function {
+	case "commonEvent":
+		const base = "commonEvent"
+		// commonevent 注册表的全集（与 common/commonevent 保持一致）
+		full := map[string]bool{"approve": true, "pairCreated": true, "swapV2": true, "swapV3": true, "sync": true}
+		set := map[string]bool{}
+		for _, p := range strings.Split(eventsStr, ",") {
+			if n := strings.TrimSpace(p); n != "" {
+				set[n] = true
+			}
+		}
+		if len(set) == 0 {
+			return []string{base}
+		}
+		names := make([]string, 0, len(set))
+		for n := range set {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		// 选中全集时用 base，否则 base + ":" + 排序后的事件名（与 ProcessTask 一致）
+		if len(names) == len(full) {
+			return []string{base}
+		}
+		return []string{base + ":" + strings.Join(names, "+")}
+	case "solidarySyncAndPairCreated":
+		// 聚合触发实际跑 solidarySync 与 pairCreated 两个服务，取两者最近成功位置的较大值
+		return []string{"solidarySync", "pairCreated"}
+	case "approve":
+		return []string{"approval"}
+	case "mint":
+		return []string{"mint"}
+	case "burn":
+		return []string{"burn"}
+	case "pairCreated":
+		return []string{"pairCreated"}
+	case "swapV2":
+		return []string{"swapV2"}
+	case "swapV3":
+		return []string{"swapV3"}
+	case "sync":
+		return []string{"sync"}
+	case "solidarySync":
+		return []string{"solidarySync"}
+	case "solidaryMint":
+		return []string{"solidaryMint"}
+	}
+	return nil
 }
 
 // getApprovals 即时查询指定 token 的 Approval 事件（按 spender 去重，不入库，直接返回前端）
@@ -969,7 +1089,7 @@ func formatReserveForDisplay(raw *string) string {
 	f := new(big.Float).SetPrec(256).SetInt(v)
 	div := new(big.Float).SetPrec(256).SetInt(big.NewInt(1000000000000000000))
 	f.Quo(f, div)
-	return f.Text('e', 4)
+	return f.Text('e', 1)
 }
 
 // getSolidaryPairCreatedPaged solidary_sync_event × pair_created_event 交集查询（分页）
@@ -1047,7 +1167,13 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 			i.status       AS status,
 			i.input        AS input,
 			ta0.alias      AS token0_alias,
-			ta1.alias      AS token1_alias
+			ta1.alias      AS token1_alias,
+			GREATEST(
+				COALESCE(CASE WHEN ta0.address IS NOT NULL AND ta0.usdt_value > 0
+				     THEN (COALESCE(CAST(s.reserve0 AS DECIMAL(65,0)),0) / POW(10, ta0.decimals)) * ta0.usdt_value END, 0),
+				COALESCE(CASE WHEN ta1.address IS NOT NULL AND ta1.usdt_value > 0
+				     THEN (COALESCE(CAST(s.reserve1 AS DECIMAL(65,0)),0) / POW(10, ta1.decimals)) * ta1.usdt_value END, 0)
+			) AS usd_value
 		FROM solidary_sync_event s
 		INNER JOIN pair_created_event p
 		  ON p.chain_id = s.chain_id AND p.pair_address = s.address
@@ -1080,6 +1206,8 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		// token0/token1 在 token_alias 表中命中时的别名（LEFT JOIN，未命中为 null）
 		Token0Alias *string `gorm:"column:token0_alias" json:"token0Alias"`
 		Token1Alias *string `gorm:"column:token1_alias" json:"token1Alias"`
+		// 该行储备价值（USDT）= token0/token1 两侧中较大的一侧；两侧都无 alias 时为 0
+		UsdValue *float64 `gorm:"column:usd_value" json:"usdValue"`
 	}
 
 	var rows []crossRow

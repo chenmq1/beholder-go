@@ -247,6 +247,11 @@ func (s *EventCollectService) ProcessTask(message map[string]interface{}) {
 			endBlock = eb
 		}
 	}
+	// 安全修正：endBlock 不得超过链上最新块。否则会把一个未来块写进 task 库，
+	// 导致下次续扫 startBlock = 上次 endBlock > 真实链高度，中间块被永久跳过。
+	if endBlock > uint64(blockNumber) {
+		endBlock = uint64(blockNumber)
+	}
 	if sbStr, ok := message["startBlock"].(string); ok && sbStr != "" {
 		if sb, err := strconv.ParseUint(sbStr, 10, 64); err == nil {
 			startBlock = sb
