@@ -2,4 +2,6 @@
 dedaubCookie.txt
 
 # Compiled executables
-main.exe"decompiled/" 
+main.exe
+beholder.exe
+decompiled/ 
