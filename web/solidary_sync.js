@@ -23,6 +23,33 @@ function evName(n) {
 
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
+// 销毁地址（用于判定「烧」）
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+const DEAD_ADDR = "0x000000000000000000000000000000000000dead";
+
+// 从 trace 树构建 id -> 父树节点 id（capture_view 渲染与批量查验共用）
+function buildParentMap(trace) {
+    const parentOf = new Map();
+    (function build(nodes) {
+        for (const t of nodes) {
+            for (const ch of (t.children || [])) parentOf.set(ch.id, t.id);
+            build(t.children || []);
+        }
+    })(trace.trace || []);
+    return parentOf;
+}
+
+// Transfer 方向判定（单一来源，渲染与批量查验共用）：
+//   pair 为 to → 'in'(注)；pair 为 from 且接收方是销毁地址 → 'burn'(烧)；pair 为 from 其他 → 'out'(抽)；否则 ''
+function transferDir(parties, pairAddr) {
+    if (!pairAddr) return "";
+    if (parties.to === pairAddr) return "in";
+    if (parties.from === pairAddr) {
+        return (parties.to === ZERO_ADDR || parties.to === DEAD_ADDR) ? "burn" : "out";
+    }
+    return "";
+}
+
 // 取 Transfer 的 from/to（优先 decoded 参数，退回 indexed topics）
 function evTransferParties(n) {
     const nd = n.nodeData || {};
@@ -154,22 +181,17 @@ function renderSolidary(found, labelMap) {
         }
         if (caller && f.transfers && f.transfers.length) {
             const pairAddr = String((f.sync.nodeData && f.sync.nodeData.contract) || "").toLowerCase();
-            const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
-            const DEAD_ADDR = "0x000000000000000000000000000000000000dead";
             f.transfers.forEach(tr => {
                 const trNd = tr.nodeData || {};
                 const token = trNd.contract || "";
                 const parties = evTransferParties(tr);
                 const val = evTransferValue(tr);
-                // pairAddr 为 to → 注入（注）；为 from → 接收方是 0x0/0xdead 则烧（烧），否则抽取（抽）
+                // 方向判定统一走 transferDir（注/抽/烧），渲染与批量查验共用同一来源
+                const dir = transferDir(parties, pairAddr);
                 let dirTag = "";
-                if (parties.to === pairAddr) {
-                    dirTag = `<span class="sol-tag in" title="Sync 发出地址为 to（转入）">注</span>`;
-                } else if (parties.from === pairAddr) {
-                    dirTag = (parties.to === ZERO_ADDR || parties.to === DEAD_ADDR)
-                        ? `<span class="sol-tag burn" title="Sync 发出地址为 from，接收方为销毁地址（0x0 / 0xdead）">烧</span>`
-                        : `<span class="sol-tag out" title="Sync 发出地址为 from（转出）">抽</span>`;
-                }
+                if (dir === "in") dirTag = `<span class="sol-tag in" title="Sync 发出地址为 to（转入）">注</span>`;
+                else if (dir === "burn") dirTag = `<span class="sol-tag burn" title="Sync 发出地址为 from，接收方为销毁地址（0x0 / 0xdead）">烧</span>`;
+                else if (dir === "out") dirTag = `<span class="sol-tag out" title="Sync 发出地址为 from（转出）">抽</span>`;
                 html += `<div class="sol-row"><span class="k">Sync 前 Transfer</span>${dirTag}
                     <span class="sol-next">${addrLinks(token, labelMap)} ${addrLinks(parties.from, labelMap)} → ${addrLinks(parties.to, labelMap)}${val ? ` · <span class="value-tag">${esc(val)}</span>` : ""}${locateLink(2, tr.id)}</span></div>`;
             });
@@ -206,4 +228,43 @@ function runSolidary() {
     } catch (err) {
         panel.innerHTML = `<div class="sol-none" style="background:#fef0f0;border-color:#fbc4c4;color:#f56c6c;">分析失败：${esc(err.message)}</div>`;
     }
+}
+
+// 取调用帧的纯文本签名（用于写入 input；不返回 HTML）
+function frameSigText(frame) {
+    if (!frame) return "(入口交易)";
+    const nd = frame.nodeData || {};
+    const dec = nd.decoded || {};
+    if (dec.signature) return dec.signature;
+    if (dec.name) return dec.name;
+    if (nd.selector) return nd.selector;
+    return "(未解码调用)";
+}
+
+// 批量查验分类：扫描该 trace 所有孤立 Sync 的 Sync 前 Transfer，
+// 按优先级 烧(300) > 抽(200) > 注(100) 取最高；无任何方向 → 无(0)。
+// 命中方向的「直接 caller」函数签名写入 input。
+// 返回 { status, input, reason, solidaryCount }
+function classifySolidary(trace) {
+    const found = findSolidarySyncs(trace);
+    const PRIO = { burn: 300, out: 200, in: 100 };
+    let best = null; // { prio, key, callerFrame }
+    for (const f of found) {
+        const pairAddr = String((f.sync.nodeData && f.sync.nodeData.contract) || "").toLowerCase();
+        const caller = f.frames && f.frames[1]; // 直接 caller（enclosingFrames 第二帧）
+        for (const tr of (f.transfers || [])) {
+            const key = transferDir(evTransferParties(tr), pairAddr);
+            if (!key) continue;
+            const p = PRIO[key];
+            if (best === null || p > best.prio) {
+                best = { prio: p, key, callerFrame: caller };
+            }
+        }
+    }
+    if (best === null) {
+        return { status: 0, input: "（自动）无", reason: "无", solidaryCount: found.length };
+    }
+    const label = best.key === "in" ? "注" : best.key === "out" ? "抽" : "烧";
+    const sig = frameSigText(best.callerFrame);
+    return { status: best.prio, input: `（自动）${label}${sig}`, reason: label, solidaryCount: found.length };
 }

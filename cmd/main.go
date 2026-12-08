@@ -120,6 +120,8 @@ func main() {
 	// capture_view 页面的分析脚本：孤立 Sync / 用户输入调用
 	r.StaticFile("/web/solidary_sync.js", "./web/solidary_sync.js")
 	r.StaticFile("/web/user_input_taint.js", "./web/user_input_taint.js")
+	// 列表页批量查验编排：串行捕获→分析→回写 status/input
+	r.StaticFile("/web/batch_verify.js", "./web/batch_verify.js")
 
 	// 获取服务端口
 	port := viper.GetInt("app.port")

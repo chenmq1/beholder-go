@@ -30,3 +30,11 @@ window.addEventListener('click', (ev) => {
     }
   }
 }, true); // 捕获阶段
+
+// 列表页批量查验：页面通过 postMessage 触发后台静默捕获，不开任何标签页
+window.addEventListener('message', (ev) => {
+  const d = ev.data;
+  if (!d || d.type !== 'BEHOLDER_CAPTURE' || !d.url) return;
+  console.log('[Beholder-Content] 📨 收到批量查验捕获请求:', d.url);
+  chrome.runtime.sendMessage({ type: 'OPEN_AND_CAPTURE', url: d.url });
+});

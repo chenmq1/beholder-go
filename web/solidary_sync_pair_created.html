@@ -69,6 +69,12 @@
         a.tx .alias-badge { display: inline-block; padding: 1px 7px; border-radius: 3px;
             background: #fdf6ec; color: #e6a23c; font-weight: 700; font-size: 12px;
             border: 1px solid #faecd8; font-family: -apple-system, "Segoe UI", sans-serif; }
+        .batch-log { margin-top: 10px; max-height: 260px; overflow-y: auto; background: #fafbfc;
+            border: 1px solid #ebeef5; border-radius: 4px; padding: 8px 12px; font-size: 12px;
+            font-family: ui-monospace, Consolas, "Courier New", monospace; line-height: 1.65; }
+        .batch-log-line.ok { color: #529b2e; }
+        .batch-log-line.skip { color: #e6a23c; }
+        .batch-log-line.fail { color: #f56c6c; }
     </style>
 </head>
 <body>
@@ -111,6 +117,16 @@
             </div>
         </div>
         <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。</div>
+    </div>
+
+    <div class="card">
+        <div class="form-row">
+            <div class="field"><button id="batchStartBtn" onclick="startBatchVerify()">批量查验（当前页，排除已查验）</button></div>
+            <div class="field"><button id="batchStopBtn" onclick="stopBatchVerify()" disabled>停止</button></div>
+            <div class="field" style="flex:1;"><span id="batchProgress" class="info">就绪</span></div>
+        </div>
+        <div class="hint">串行处理当前页未查验行：触发后台捕获 → 分析孤立 Sync → 判定 注(100)/抽(200)/烧(300)/无(0) → 回写 status 与 input 并就地刷新。每条间隔 15 秒限流，捕获未就绪则持续等待，点停止可中断。</div>
+        <div id="batchLog" class="batch-log"></div>
     </div>
 
     <div class="card">
@@ -250,7 +266,7 @@
             const input = (e.input === null || e.input === undefined) ? "" : e.input;
             const pair = escapeHtml(e.address);
             return `
-            <tr>
+            <tr data-addr="${e.address}">
                 <td>${offset + i + 1}</td>
                 <td class="num">${e.chainId}</td>
                 ${addrCell(e.address, state.chainId)}
@@ -332,5 +348,7 @@
             `第 ${state.page + 1} / ${totalPages} 页（${state.total} 条）`;
     }
 </script>
+<script src="/web/solidary_sync.js"></script>
+<script src="/web/batch_verify.js"></script>
 </body>
 </html>

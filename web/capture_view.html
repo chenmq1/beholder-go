@@ -435,17 +435,7 @@
     }
 
     // ===== 孤立 Sync 分析逻辑见 solidary_sync.js =====
-    // 从 trace 树构建 id -> 父树节点 id
-    function buildParentMap(trace) {
-        const parentOf = new Map();
-        (function build(nodes) {
-            for (const t of nodes) {
-                for (const ch of (t.children || [])) parentOf.set(ch.id, t.id);
-                build(t.children || []);
-            }
-        })(trace.trace || []);
-        return parentOf;
-    }
+    // buildParentMap 已移入 solidary_sync.js（capture_view 渲染与列表页批量查验共用）
 
     // 沿树向上取事件所在调用帧与直接 caller 的逻辑见 solidary_sync.js（enclosingFrames）
 
