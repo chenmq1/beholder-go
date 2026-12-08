@@ -113,10 +113,14 @@
                 <input id="minUsdt" type="number" step="any" value="100" style="width:110px;">
             </div>
             <div class="field">
+                <label>status</label>
+                <input id="statusFilter" type="text" placeholder="数字/null/留空" style="width:120px;">
+            </div>
+            <div class="field">
                 <button id="queryBtn" onclick="loadPage(0)">查询</button>
             </div>
         </div>
-        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。</div>
+        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。status 筛选：留空不过滤，填数字（0/100/200/300）精确匹配，填 null 筛未查验。</div>
     </div>
 
     <div class="card">
@@ -213,6 +217,7 @@
         const minDiff = document.getElementById("minDiff").value;
         const valueEnabled = document.getElementById("valueFilterEnabled").checked;
         const minUsdt = document.getElementById("minUsdt").value;
+        const statusFilter = (document.getElementById("statusFilter").value || "").trim();
         if (page < 0) page = 0;
 
         document.getElementById("status").style.display = "block";
@@ -226,6 +231,7 @@
             let url = `/api/solidary-pair-created/paged?chainId=${chainId}&page=${page}&size=100&sortBy=${sortBy}`;
             if (diffEnabled) url += `&minDiff=${encodeURIComponent(minDiff)}`;
             if (valueEnabled) url += `&minUsdt=${encodeURIComponent(minUsdt)}`;
+            if (statusFilter !== "") url += `&status=${encodeURIComponent(statusFilter)}`;
             const res = await fetch(url);
             if (!res.ok) {
                 const errText = await res.text();

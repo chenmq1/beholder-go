@@ -1132,6 +1132,20 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		baseArgs = append(baseArgs, v, v)
 	}
 
+	// status 筛选（可选）：留空不过滤；数字精确匹配 i.status；null/空/nil/none 表示未查验（i.status IS NULL）
+	statusFilter := ""
+	if sf := strings.TrimSpace(ctx.Query("status")); sf != "" {
+		switch strings.ToLower(sf) {
+		case "null", "空", "none", "nil":
+			statusFilter = " AND i.status IS NULL"
+		default:
+			if v, err := strconv.Atoi(sf); err == nil {
+				statusFilter = " AND i.status = ?"
+				baseArgs = append(baseArgs, v)
+			}
+		}
+	}
+
 	if size <= 0 || size > 1000 {
 		size = 100
 	}
@@ -1183,7 +1197,7 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		  ON ta0.chain_id = s.chain_id AND ta0.address = p.token0
 		LEFT JOIN token_alias ta1
 		  ON ta1.chain_id = s.chain_id AND ta1.address = p.token1
-		WHERE s.chain_id = ?` + diffFilter + valueFilter + `
+		WHERE s.chain_id = ?` + diffFilter + valueFilter + statusFilter + `
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
 
@@ -1228,11 +1242,13 @@ func (c *BeholderController) getSolidaryPairCreatedPaged(ctx *gin.Context) {
 		FROM solidary_sync_event s
 		INNER JOIN pair_created_event p
 		  ON p.chain_id = s.chain_id AND p.pair_address = s.address
+		LEFT JOIN input i
+		  ON i.chain_id = s.chain_id AND i.address = s.address
 		LEFT JOIN token_alias ta0
 		  ON ta0.chain_id = s.chain_id AND ta0.address = p.token0
 		LEFT JOIN token_alias ta1
 		  ON ta1.chain_id = s.chain_id AND ta1.address = p.token1
-		WHERE s.chain_id = ?` + diffFilter + valueFilter
+		WHERE s.chain_id = ?` + diffFilter + valueFilter + statusFilter
 	var total int
 	c.db.Raw(countSQL, baseArgs...).Count(&total)
 
