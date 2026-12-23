@@ -117,10 +117,14 @@
                 <input id="statusFilter" type="text" placeholder="数字/null/留空" style="width:120px;">
             </div>
             <div class="field">
+                <label><input type="checkbox" id="inputFilterEnabled" checked onchange="renderTable()"> input 包含</label>
+                <input id="inputFilter" type="text" value="transfer" placeholder="关键词" style="width:130px;" oninput="renderTable()">
+            </div>
+            <div class="field">
                 <button id="queryBtn" onclick="loadPage(0)">查询</button>
             </div>
         </div>
-        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。status 筛选：留空不过滤，填数字（0/100/200/300）精确匹配，填 null 筛未查验。</div>
+        <div class="hint">默认 BSC；100 条/页；地址不缩写；txHash 链接到 Phalcon。绿色列来自 solidary_sync_event，蓝色列来自 pair_created_event。token 命中 token_alias 表时显示别名 badge（悬停看完整地址）。status 筛选：留空不过滤，填数字（0/100/200/300）精确匹配，填 null 筛未查验。input 包含：勾选启用前端筛选当前页 input 字段（不区分大小写、包含匹配），默认 transfer，取消勾选即不过滤，切换/输入实时生效。</div>
     </div>
 
     <div class="card">
@@ -261,12 +265,21 @@
 
     function renderTable() {
         const offset = state.page * state.size;
-        document.getElementById("meta").textContent = `共 ${state.total} 条`;
+        // 前端筛选：input 字段包含匹配（仅影响显示，不改数据源、不影响批量查验）
+        const raw = state.content || [];
+        const inputEnabled = document.getElementById("inputFilterEnabled").checked;
+        const kw = (document.getElementById("inputFilter").value || "").trim().toLowerCase();
+        const useFilter = inputEnabled && kw !== "";
+        const rows = useFilter ? raw.filter(e => {
+            const v = (e.input == null) ? "" : String(e.input);
+            return v.toLowerCase().indexOf(kw) !== -1;
+        }) : raw;
+        document.getElementById("meta").textContent = `共 ${state.total} 条` + (useFilter ? ` · input 包含「${kw}」显示 ${rows.length} 条（前端筛选）` : "");
         document.getElementById("meta").style.display = "block";
         document.getElementById("tableWrap").style.display = "block";
 
         const tbody = document.getElementById("tbody");
-        tbody.innerHTML = state.content.map((e, i) => {
+        tbody.innerHTML = rows.map((e, i) => {
             const editing = editingAddr === e.address;
             const status = (e.status === null || e.status === undefined) ? "" : e.status;
             const input = (e.input === null || e.input === undefined) ? "" : e.input;
